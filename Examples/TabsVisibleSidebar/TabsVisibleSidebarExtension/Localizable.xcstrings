@@ -1,0 +1,76 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "tabsVisible.actionDenied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosaic did not allow that action"
+          }
+        }
+      }
+    },
+    "tabsVisible.manifest.displayName": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tabs Visible Sidebar"
+          }
+        }
+      }
+    },
+    "tabsVisible.noSurfaces": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No shared tabs"
+          }
+        }
+      }
+    },
+    "tabsVisible.noWorkspaces": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No workspaces shared by mosaic"
+          }
+        }
+      }
+    },
+    "tabsVisible.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Workspaces"
+          }
+        }
+      }
+    },
+    "tabsVisible.waiting": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for mosaic"
+          }
+        }
+      }
+    },
+    "tabsVisible.waitingForHost": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for mosaic"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

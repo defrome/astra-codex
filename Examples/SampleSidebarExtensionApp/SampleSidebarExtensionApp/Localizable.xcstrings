@@ -1,0 +1,46 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "sampleSidebarApp.detail": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep this app installed. In mosaic, open Sidebar Extensions, enable MOSAIC Sample Sidebar Extension, choose it from the sidebar picker, and confirm Workspace Signals shows your real workspaces."
+          }
+        }
+      }
+    },
+    "sampleSidebarApp.identifier": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extension ID: co.emergent.inc.MosaicExtKitSampleSidebarApp.Extension"
+          }
+        }
+      }
+    },
+    "sampleSidebarApp.scopes": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requests workspace and surface metadata, plus navigation, selection, and create-surface actions for the sidebar controls."
+          }
+        }
+      }
+    },
+    "sampleSidebarApp.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MOSAIC Sample Sidebar Extension"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

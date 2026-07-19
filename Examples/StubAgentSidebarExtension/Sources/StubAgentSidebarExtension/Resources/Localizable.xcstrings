@@ -1,0 +1,46 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "stubAgent.actionDenied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosaic did not allow that action"
+          }
+        }
+      }
+    },
+    "stubAgent.createWorkspace": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create Workspace"
+          }
+        }
+      }
+    },
+    "stubAgent.createdWorkspaceTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SDK Proof"
+          }
+        }
+      }
+    },
+    "stubAgent.manifest.displayName": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stub Agent Sidebar"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}
