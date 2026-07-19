@@ -12,7 +12,7 @@ The host starts one isolated `astra-runner` session in a local pseudoterminal.
 The helper exposes that PTY only through a TLS 1.3 listener. A guest connects
 using a versioned `astra://join` invite, pins the host certificate from that
 invite, proves possession of the 256-bit room secret, then receives terminal
-bytes and may claim the one active input controller slot.
+bytes and may request the one active input controller slot.
 
 ## Certificate
 
@@ -69,8 +69,9 @@ against the value embedded in the invite before sending the room secret.
 - Terminal input and output are Base64 inside the JSON envelope; a guest has
   no filesystem, Git, shell, or Docker API.
 - The host retains at most 1 MiB of terminal tail for late joiners.
-- The first guest to claim control owns input until it disconnects; other
-  guests remain read-only.
+- Guests are read-only until they request control and the host explicitly grants
+  the single input lease from the Astra Room sheet. The host can revoke it at
+  any time.
 - The runner is still the Docker-isolated workspace described in
   `docs/security-model.md`; the LAN bridge never attaches to the host shell.
 

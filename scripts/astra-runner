@@ -209,7 +209,7 @@ destroy_room() {
     volume="$(home_volume_for "$room")"
     cleanup_room_network "$room"
     docker volume rm "$volume" >/dev/null 2>&1 || true
-    rm -rf "$workspace" "$RUNTIME_DIR/rooms/$room.env"
+    rm -rf "$workspace" "$RUNTIME_DIR/rooms/$room.env" "$RUNTIME_DIR/rooms/$room.crt" "$RUNTIME_DIR/rooms/$room.key"
     printf 'Destroyed room %s\n' "$room"
 }
 

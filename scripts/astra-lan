@@ -91,6 +91,8 @@ class RoomServer:
         self.root = root
         self.codex_args = codex_args
         self.clients = {}
+        self.names = {}
+        self.pending_control = {}
         self.controller = None
         self.tail = bytearray()
         self.sequence = 0
@@ -145,17 +147,17 @@ class RoomServer:
                 raise ValueError("invalid display name")
             participant = secrets.token_hex(16)
             self.clients[participant] = writer
+            self.names[participant] = name
             await send(writer, {"type": "joined", "participant": participant, "name": name, "sequence": self.sequence})
             if self.tail:
                 await send(writer, {"type": "terminal", "sequence": self.sequence, "bytes": base64.b64encode(self.tail).decode("ascii")})
             while True:
                 message = await receive(reader)
-                if message.get("type") == "claim":
-                    if self.controller in (None, participant):
-                        self.controller = participant
-                        await send(writer, {"type": "control", "participant": participant})
-                    else:
-                        await send(writer, {"type": "error", "message": "control is held by another guest"})
+                if message.get("type") == "request_control":
+                    self.pending_control[participant] = name
+                    encoded_name = base64.b64encode(name.encode("utf-8")).decode("ascii")
+                    print(f"ASTRA_CONTROL_REQUEST {participant} {encoded_name}", flush=True)
+                    await send(writer, {"type": "control_requested"})
                 elif message.get("type") == "input":
                     if self.controller != participant:
                         await send(writer, {"type": "error", "message": "claim control before sending input"})
@@ -175,10 +177,33 @@ class RoomServer:
         finally:
             if participant:
                 self.clients.pop(participant, None)
+                self.names.pop(participant, None)
+                self.pending_control.pop(participant, None)
                 if self.controller == participant:
                     self.controller = None
             writer.close()
             await writer.wait_closed()
+
+    async def grant_control(self, participant):
+        writer = self.clients.get(participant)
+        if writer is None or participant not in self.pending_control:
+            return
+        if self.controller and self.controller != participant:
+            previous = self.clients.get(self.controller)
+            if previous is not None:
+                await send(previous, {"type": "control_revoked"})
+        self.controller = participant
+        self.pending_control.pop(participant, None)
+        await send(writer, {"type": "control", "participant": participant})
+        print(f"ASTRA_CONTROL_GRANTED {participant}", flush=True)
+
+    async def revoke_control(self):
+        if self.controller:
+            writer = self.clients.get(self.controller)
+            if writer is not None:
+                await send(writer, {"type": "control_revoked"})
+        self.controller = None
+        print("ASTRA_CONTROL_REVOKED", flush=True)
 
 
 async def serve(args):
@@ -193,15 +218,27 @@ async def serve(args):
     room = RoomServer(invite, args.room, root, codex_args)
     await room.start_pty()
     server = await asyncio.start_server(room.handle, host="0.0.0.0", port=int(invite["p"]), ssl=context)
-    print(f"Astra TLS room {invite['r']} listening on {invite['h']}:{invite['p']}", flush=True)
+    print(f"ASTRA_READY {invite['h']}:{invite['p']}", flush=True)
     stop_requested = asyncio.Event()
     loop = asyncio.get_running_loop()
     for stop_signal in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(stop_signal, stop_requested.set)
+    async def control_loop():
+        while True:
+            line = await loop.run_in_executor(None, sys.stdin.readline)
+            if not line:
+                return
+            command, _, participant = line.strip().partition(" ")
+            if command == "grant" and participant:
+                await room.grant_control(participant)
+            elif command == "revoke":
+                await room.revoke_control()
+    control_task = asyncio.create_task(control_loop())
     try:
         async with server:
             await stop_requested.wait()
     finally:
+        control_task.cancel()
         await room.stop_pty()
 
 
@@ -223,16 +260,26 @@ async def join(args):
         joined = await receive(reader)
         if joined.get("type") != "joined":
             fail(joined.get("message", "join failed"))
-        await send(writer, {"type": "claim"})
+        await send(writer, {"type": "request_control"})
+        input_allowed = asyncio.Event()
         async def output_loop():
             while True:
                 message = await receive(reader)
                 if message.get("type") == "terminal":
                     os.write(sys.stdout.fileno(), base64.b64decode(message["bytes"]))
+                elif message.get("type") == "control_requested":
+                    os.write(sys.stderr.fileno(), b"\r\nAstra: control requested; waiting for the host.\r\n")
+                elif message.get("type") == "control":
+                    input_allowed.set()
+                    os.write(sys.stderr.fileno(), b"\r\nAstra: host granted control.\r\n")
+                elif message.get("type") == "control_revoked":
+                    input_allowed.clear()
+                    os.write(sys.stderr.fileno(), b"\r\nAstra: host revoked control.\r\n")
                 elif message.get("type") == "error":
                     os.write(sys.stderr.fileno(), ("\r\nAstra: " + message["message"] + "\r\n").encode())
         async def input_loop():
             while True:
+                await input_allowed.wait()
                 data = await asyncio.get_running_loop().run_in_executor(None, os.read, sys.stdin.fileno(), 1024)
                 if not data:
                     return

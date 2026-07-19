@@ -6,6 +6,10 @@ import Observation
 @MainActor
 @Observable
 final class AstraRoomCoordinator {
+    struct ControlRequest: Identifiable, Equatable {
+        let id: String
+        let name: String
+    }
     enum State: Equatable {
         case idle
         case working
@@ -22,6 +26,8 @@ final class AstraRoomCoordinator {
     var guestInvite = ""
     var guestName = NSFullUserName()
     private(set) var state: State = .idle
+    private(set) var controlRequests: [ControlRequest] = []
+    private(set) var hasGrantedControl = false
 
     private let locator: AstraRoomProjectLocator
     private let service: AstraRoomProcessService
@@ -32,6 +38,12 @@ final class AstraRoomCoordinator {
     init(locator: AstraRoomProjectLocator = AstraRoomProjectLocator(), service: AstraRoomProcessService = AstraRoomProcessService()) {
         self.locator = locator
         self.service = service
+        Task { [weak self, service] in
+            let events = await service.hostEvents()
+            for await event in events {
+                self?.applyHostEvent(event)
+            }
+        }
     }
 
     var isWorking: Bool {
@@ -74,6 +86,7 @@ final class AstraRoomCoordinator {
     }
 
     func prepare() {
+        guard !isPrepared else { return }
         perform { [self] in
             guard let portNumber = validPort else { throw ValidationError.invalidPort }
             guard !sourcePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ValidationError.missingRepository }
@@ -125,7 +138,31 @@ final class AstraRoomCoordinator {
     func stopHost() {
         Task {
             await service.stopHost()
+            controlRequests = []
+            hasGrantedControl = false
             state = .prepared
+        }
+    }
+
+    func grantControl(to request: ControlRequest) {
+        Task {
+            do {
+                try await service.grantControl(to: request.id)
+                controlRequests.removeAll { $0.id == request.id }
+            } catch {
+                state = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    func revokeControl() {
+        Task {
+            do {
+                try await service.revokeControl()
+                hasGrantedControl = false
+            } catch {
+                state = .failed(error.localizedDescription)
+            }
         }
     }
 
@@ -160,6 +197,8 @@ final class AstraRoomCoordinator {
             guestInvite = ""
             certificate = nil
             certificateKey = nil
+            controlRequests = []
+            hasGrantedControl = false
             state = .idle
         }
     }
@@ -189,6 +228,25 @@ final class AstraRoomCoordinator {
             } catch {
                 state = .failed(error.localizedDescription)
             }
+        }
+    }
+
+    private func applyHostEvent(_ event: AstraRoomProcessService.HostEvent) {
+        switch event {
+        case .ready:
+            state = .running
+        case let .controlRequest(id, name):
+            guard !controlRequests.contains(where: { $0.id == id }) else { return }
+            controlRequests.append(ControlRequest(id: id, name: name))
+        case .controlGranted:
+            hasGrantedControl = true
+        case .controlRevoked:
+            hasGrantedControl = false
+        case .stopped:
+            guard isRunning else { return }
+            controlRequests = []
+            hasGrantedControl = false
+            state = .prepared
         }
     }
 

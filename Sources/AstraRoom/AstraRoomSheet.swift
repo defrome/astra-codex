@@ -12,6 +12,7 @@ struct AstraRoomSheet: View {
             hostForm
             status
             if coordinator.isPrepared { inviteSection }
+            if coordinator.isRunning { controlRequests }
             Divider()
             guestSection
             footer
@@ -50,7 +51,7 @@ struct AstraRoomSheet: View {
                 Button(String(localized: "astraRoom.action.prepare", defaultValue: "Prepare room")) {
                     coordinator.prepare()
                 }
-                .disabled(coordinator.isWorking || coordinator.isRunning)
+                .disabled(coordinator.isWorking || coordinator.isPrepared)
                 Button(String(localized: "astraRoom.action.buildRuntime", defaultValue: "Build isolated runtime")) {
                     coordinator.buildRuntime()
                 }
@@ -118,6 +119,33 @@ struct AstraRoomSheet: View {
                     coordinator.openGuestTerminal()
                 }
                 .disabled(!coordinator.canOpenGuestTerminal)
+            }
+        }
+    }
+
+    private var controlRequests: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(String(localized: "astraRoom.control.title", defaultValue: "Co-worker control"))
+                .font(.headline)
+            if coordinator.controlRequests.isEmpty {
+                Text(String(localized: "astraRoom.control.none", defaultValue: "No co-worker is requesting control."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(coordinator.controlRequests) { request in
+                    HStack {
+                        Text(String(format: String(localized: "astraRoom.control.request", defaultValue: "%@ requests control."), request.name))
+                        Spacer()
+                        Button(String(localized: "astraRoom.action.grantControl", defaultValue: "Grant control")) {
+                            coordinator.grantControl(to: request)
+                        }
+                    }
+                }
+            }
+            if coordinator.hasGrantedControl {
+                Button(String(localized: "astraRoom.action.revokeControl", defaultValue: "Revoke control"), role: .destructive) {
+                    coordinator.revokeControl()
+                }
             }
         }
     }

@@ -2,9 +2,17 @@ import Foundation
 
 /// Runs and owns the local processes that back an Astra room.
 actor AstraRoomProcessService {
+    enum HostEvent: Sendable {
+        case ready
+        case controlRequest(id: String, name: String)
+        case controlGranted
+        case controlRevoked
+        case stopped
+    }
     enum Error: LocalizedError {
         case commandFailed(AstraRoomCommandResult)
         case roomAlreadyRunning
+        case hostFailedToStart
 
         var errorDescription: String? {
             switch self {
@@ -15,11 +23,22 @@ actor AstraRoomProcessService {
                     : message
             case .roomAlreadyRunning:
                 return String(localized: "astraRoom.error.roomAlreadyRunning", defaultValue: "This Astra room is already running.")
+            case .hostFailedToStart:
+                return String(localized: "astraRoom.error.hostFailedToStart", defaultValue: "The Astra room host stopped before it was ready.")
             }
         }
     }
 
     private var hostProcess: Process?
+    private var hostInput: FileHandle?
+    private var hostEventContinuation: AsyncStream<HostEvent>.Continuation?
+    private var hostStartContinuation: CheckedContinuation<Void, any Swift.Error>?
+
+    func hostEvents() -> AsyncStream<HostEvent> {
+        AsyncStream { continuation in
+            hostEventContinuation = continuation
+        }
+    }
 
     func execute(executable: String, arguments: [String], in projectRoot: URL) async throws -> AstraRoomCommandResult {
         let result = try await run(executable: executable, arguments: arguments, in: projectRoot)
@@ -53,7 +72,7 @@ actor AstraRoomProcessService {
         return (certificate, key)
     }
 
-    func startHost(roomID: String, invite: String, certificate: URL, key: URL, in projectRoot: URL) throws {
+    func startHost(roomID: String, invite: String, certificate: URL, key: URL, in projectRoot: URL) async throws {
         guard hostProcess == nil else { throw Error.roomAlreadyRunning }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -66,15 +85,81 @@ actor AstraRoomProcessService {
             "--", "codex",
         ]
         process.currentDirectoryURL = projectRoot
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        hostProcess = process
+        let output = Pipe()
+        let input = Pipe()
+        process.standardOutput = output
+        process.standardError = output
+        process.standardInput = input
+        output.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty else { return }
+            Task { await self?.consumeHostOutput(data) }
+        }
+        process.terminationHandler = { [weak self] _ in
+            output.fileHandleForReading.readabilityHandler = nil
+            Task { await self?.hostDidStop() }
+        }
+        try await withCheckedThrowingContinuation { continuation in
+            hostStartContinuation = continuation
+            do {
+                try process.run()
+                hostProcess = process
+                hostInput = input.fileHandleForWriting
+            } catch {
+                hostStartContinuation = nil
+                continuation.resume(throwing: error)
+            }
+        }
     }
 
     func stopHost() {
         hostProcess?.interrupt()
         hostProcess = nil
+        try? hostInput?.close()
+        hostInput = nil
+    }
+
+    func grantControl(to participantID: String) throws {
+        try sendHostControlCommand("grant \(participantID)")
+    }
+
+    func revokeControl() throws {
+        try sendHostControlCommand("revoke")
+    }
+
+    private func sendHostControlCommand(_ command: String) throws {
+        guard let hostInput else { throw Error.roomAlreadyRunning }
+        try hostInput.write(contentsOf: Data("\(command)\n".utf8))
+    }
+
+    private func consumeHostOutput(_ data: Data) {
+        guard let output = String(data: data, encoding: .utf8) else { return }
+        for line in output.split(separator: "\n") {
+            let fields = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+            guard let marker = fields.first else { continue }
+            switch marker {
+            case "ASTRA_READY":
+                hostStartContinuation?.resume()
+                hostStartContinuation = nil
+                hostEventContinuation?.yield(.ready)
+            case "ASTRA_CONTROL_GRANTED": hostEventContinuation?.yield(.controlGranted)
+            case "ASTRA_CONTROL_REVOKED": hostEventContinuation?.yield(.controlRevoked)
+            case "ASTRA_CONTROL_REQUEST":
+                guard fields.count == 3,
+                      let nameData = Data(base64Encoded: String(fields[2])),
+                      let name = String(data: nameData, encoding: .utf8) else { continue }
+                hostEventContinuation?.yield(.controlRequest(id: String(fields[1]), name: name))
+            default: continue
+            }
+        }
+    }
+
+    private func hostDidStop() {
+        hostStartContinuation?.resume(throwing: Error.hostFailedToStart)
+        hostStartContinuation = nil
+        hostProcess = nil
+        hostInput = nil
+        hostEventContinuation?.yield(.stopped)
     }
 
     func openGuestTerminal(command: String, roomID: String, in projectRoot: URL) async throws {

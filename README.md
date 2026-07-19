@@ -50,7 +50,9 @@ On the trusted guest Mac:
 scripts/astra-lan join --name 'Teammate' --invite '<invite>'
 ```
 
-The first guest to claim control can type; all other guests remain viewers.
+Each guest starts as a viewer and requests control. The host grants or revokes
+the single input lease from the Astra Room sheet, so only the approved
+co-worker can type into the shared Codex terminal.
 When the room ends, export the patch for review, apply it only after review,
 and then destroy the room:
 
