@@ -1,0 +1,9 @@
+.DS_Store
+.cache/
+.build/
+.swiftpm/
+__pycache__/
+
+# Pairing secrets and room state are local runtime data, never source artifacts.
+Runtime/
+Runner/.env

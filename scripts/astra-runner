@@ -1,0 +1,283 @@
+#!/usr/bin/env bash
+set -euo pipefail
+IFS=$'\n\t'
+
+readonly ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly RUNTIME_DIR="$ROOT_DIR/Runtime"
+readonly RUNNER_IMAGE="astra-codex-runner:local"
+readonly PROXY_IMAGE="astra-codex-egress:local"
+
+usage() {
+    cat <<'EOF'
+Usage:
+  astra-runner build-images
+  astra-runner stage --room <id> --source <clean-git-repository>
+  astra-runner audit --room <id>
+  astra-runner login --room <id>
+  astra-runner start --room <id> [-- <codex-arguments>]
+  astra-runner export-patch --room <id> --output <patch-path>
+  astra-runner destroy --room <id>
+EOF
+}
+
+fail() {
+    printf 'astra-runner: %s\n' "$*" >&2
+    exit 1
+}
+
+require_docker() {
+    command -v docker >/dev/null 2>&1 || fail "Docker Desktop is required"
+    docker info >/dev/null 2>&1 || fail "Docker daemon is not running"
+}
+
+require_git() {
+    command -v git >/dev/null 2>&1 || fail "git is required"
+}
+
+require_room_id() {
+    local room="$1"
+    [[ "$room" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] || fail "room id must use letters, numbers, '_' or '-'"
+}
+
+workspace_for() {
+    printf '%s/workspaces/%s' "$RUNTIME_DIR" "$1"
+}
+
+network_for() {
+    printf 'astra-%s-internal' "$1"
+}
+
+proxy_for() {
+    printf 'astra-%s-egress' "$1"
+}
+
+home_volume_for() {
+    printf 'astra-%s-codex-home' "$1"
+}
+
+assert_safe_workspace() {
+    local workspace="$1"
+    [[ -d "$workspace/.git" ]] || fail "staged workspace is missing"
+    [[ -z "$(git -C "$workspace" remote)" ]] || fail "unsafe staged workspace has a Git remote"
+    [[ -z "$(git -C "$workspace" config --local --get-all credential.helper || true)" ]] || fail "unsafe staged workspace has a local credential helper"
+}
+
+require_images() {
+    docker image inspect "$RUNNER_IMAGE" >/dev/null 2>&1 || fail "runner image is missing; run build-images"
+    docker image inspect "$PROXY_IMAGE" >/dev/null 2>&1 || fail "proxy image is missing; run build-images"
+}
+
+cleanup_room_network() {
+    local room="$1"
+    local proxy network
+    proxy="$(proxy_for "$room")"
+    network="$(network_for "$room")"
+    docker rm -f "$proxy" >/dev/null 2>&1 || true
+    docker network rm "$network" >/dev/null 2>&1 || true
+}
+
+start_proxy() {
+    local room="$1"
+    local proxy network allowed_hosts
+    proxy="$(proxy_for "$room")"
+    network="$(network_for "$room")"
+    allowed_hosts="${ASTRA_ALLOWED_EGRESS_HOSTS:-api.openai.com,auth.openai.com,chatgpt.com}"
+
+    cleanup_room_network "$room"
+    docker network create --internal "$network" >/dev/null
+    docker run --detach --name "$proxy" \
+        --network "$network" \
+        --network-alias astra-egress \
+        --read-only \
+        --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+        --cap-drop ALL \
+        --security-opt no-new-privileges \
+        --pids-limit 128 \
+        --memory 256m \
+        --cpus 0.5 \
+        --env "ASTRA_ALLOWED_EGRESS_HOSTS=$allowed_hosts" \
+        "$PROXY_IMAGE" >/dev/null
+    docker network connect bridge "$proxy"
+}
+
+run_codex() {
+    local room="$1"
+    shift
+    local workspace network home_volume exit_status
+    workspace="$(workspace_for "$room")"
+    network="$(network_for "$room")"
+    home_volume="$(home_volume_for "$room")"
+    assert_safe_workspace "$workspace"
+    start_proxy "$room"
+    trap 'cleanup_room_network "'"$room"'"' EXIT INT TERM
+
+    set +e
+    docker run --rm --interactive --tty \
+        --name "astra-${room}-codex" \
+        --network "$network" \
+        --user 10001:10001 \
+        --workdir /workspace \
+        --read-only \
+        --tmpfs /tmp:rw,noexec,nosuid,size=256m \
+        --mount "type=bind,src=$workspace,dst=/workspace,readonly=false" \
+        --mount "type=volume,src=$home_volume,dst=/codex-home,volume-nocopy" \
+        --env HOME=/codex-home \
+        --env HTTPS_PROXY=http://astra-egress:3128 \
+        --env HTTP_PROXY=http://astra-egress:3128 \
+        --env ALL_PROXY=http://astra-egress:3128 \
+        --env GIT_CONFIG_NOSYSTEM=1 \
+        --env GIT_CONFIG_GLOBAL=/dev/null \
+        --env GIT_TERMINAL_PROMPT=0 \
+        --env GIT_ASKPASS=/bin/false \
+        --cap-drop ALL \
+        --security-opt no-new-privileges \
+        --pids-limit 256 \
+        --memory 4g \
+        --cpus 4 \
+        "$RUNNER_IMAGE" "$@"
+    exit_status=$?
+    set -e
+    return "$exit_status"
+}
+
+build_images() {
+    require_docker
+    docker build --tag "$RUNNER_IMAGE" --file "$ROOT_DIR/Runner/runner.Dockerfile" "$ROOT_DIR/Runner"
+    docker build --tag "$PROXY_IMAGE" --file "$ROOT_DIR/Runner/proxy.Dockerfile" "$ROOT_DIR/Runner"
+}
+
+stage_workspace() {
+    local room="$1"
+    local source="$2"
+    local source_dir workspace revision
+    require_git
+    require_room_id "$room"
+    source_dir="$(cd "$source" && pwd)"
+    [[ "$(git -C "$source_dir" rev-parse --is-inside-work-tree 2>/dev/null || true)" == "true" ]] || fail "source must be a Git worktree"
+    [[ -z "$(git -C "$source_dir" status --porcelain)" ]] || fail "source must be clean; commit or stash changes first"
+    revision="$(git -C "$source_dir" rev-parse HEAD)"
+    workspace="$(workspace_for "$room")"
+    [[ ! -e "$workspace" ]] || fail "room workspace already exists"
+
+    mkdir -p "$(dirname "$workspace")" "$RUNTIME_DIR/rooms"
+    mkdir "$workspace"
+    git -C "$source_dir" archive --format=tar "$revision" | tar -x -C "$workspace"
+    git -C "$workspace" init --quiet
+    git -C "$workspace" config user.name "Astra Isolated Runner"
+    git -C "$workspace" config user.email "runner@astra.local"
+    git -C "$workspace" add --all
+    git -C "$workspace" commit --quiet --message "Astra staged snapshot $revision"
+    assert_safe_workspace "$workspace"
+    printf 'source_revision=%s\n' "$revision" > "$RUNTIME_DIR/rooms/$room.env"
+    printf 'workspace=%s\n' "$workspace" >> "$RUNTIME_DIR/rooms/$room.env"
+    printf 'Staged %s at %s\n' "$revision" "$workspace"
+}
+
+audit_room() {
+    local room="$1"
+    local workspace
+    require_room_id "$room"
+    workspace="$(workspace_for "$room")"
+    assert_safe_workspace "$workspace"
+    printf 'room=%s\n' "$room"
+    printf 'workspace=%s\n' "$workspace"
+    printf 'git_remotes=none\n'
+    printf 'credential_helpers=none\n'
+    printf 'host_mounts=/workspace only\n'
+    printf 'runner_network=internal-only via astra-egress\n'
+}
+
+export_patch() {
+    local room="$1"
+    local output="$2"
+    local workspace output_dir
+    require_room_id "$room"
+    workspace="$(workspace_for "$room")"
+    assert_safe_workspace "$workspace"
+    output_dir="$(dirname "$output")"
+    [[ -d "$output_dir" ]] || fail "patch output directory does not exist"
+    git -C "$workspace" diff --binary HEAD > "$output"
+    printf 'Wrote patch to %s\n' "$output"
+}
+
+destroy_room() {
+    local room="$1"
+    local workspace volume
+    require_docker
+    require_room_id "$room"
+    workspace="$(workspace_for "$room")"
+    volume="$(home_volume_for "$room")"
+    cleanup_room_network "$room"
+    docker volume rm "$volume" >/dev/null 2>&1 || true
+    rm -rf "$workspace" "$RUNTIME_DIR/rooms/$room.env"
+    printf 'Destroyed room %s\n' "$room"
+}
+
+main() {
+    local command="${1:-}"
+    shift || true
+    case "$command" in
+        build-images)
+            [[ $# -eq 0 ]] || fail "build-images takes no arguments"
+            build_images
+            ;;
+        stage)
+            local room="" source=""
+            while [[ $# -gt 0 ]]; do
+                case "$1" in
+                    --room) room="${2:-}"; shift 2 ;;
+                    --source) source="${2:-}"; shift 2 ;;
+                    *) fail "unknown stage argument: $1" ;;
+                esac
+            done
+            [[ -n "$room" && -n "$source" ]] || fail "stage requires --room and --source"
+            stage_workspace "$room" "$source"
+            ;;
+        audit)
+            [[ "${1:-}" == "--room" && -n "${2:-}" && $# -eq 2 ]] || fail "audit requires --room <id>"
+            audit_room "$2"
+            ;;
+        login|start)
+            local room=""
+            while [[ $# -gt 0 ]]; do
+                case "$1" in
+                    --room) room="${2:-}"; shift 2 ;;
+                    --) shift; break ;;
+                    *) fail "unknown $command argument: $1" ;;
+                esac
+            done
+            [[ -n "$room" ]] || fail "$command requires --room <id>"
+            require_docker
+            require_images
+            require_room_id "$room"
+            if [[ "$command" == "login" ]]; then
+                [[ $# -eq 0 ]] || fail "login does not accept Codex arguments"
+                run_codex "$room" login
+            else
+                run_codex "$room" "$@"
+            fi
+            ;;
+        export-patch)
+            local room="" output=""
+            while [[ $# -gt 0 ]]; do
+                case "$1" in
+                    --room) room="${2:-}"; shift 2 ;;
+                    --output) output="${2:-}"; shift 2 ;;
+                    *) fail "unknown export-patch argument: $1" ;;
+                esac
+            done
+            [[ -n "$room" && -n "$output" ]] || fail "export-patch requires --room and --output"
+            export_patch "$room" "$output"
+            ;;
+        destroy)
+            [[ "${1:-}" == "--room" && -n "${2:-}" && $# -eq 2 ]] || fail "destroy requires --room <id>"
+            destroy_room "$2"
+            ;;
+        *)
+            usage
+            exit 1
+            ;;
+    esac
+}
+
+main "$@"
